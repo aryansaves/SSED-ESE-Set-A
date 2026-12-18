@@ -262,3 +262,48 @@ kubectl apply -f k8s/00-namespace.yaml -f k8s/01-configmap.yaml -f k8s/02-secret
 1. **HTTP Request Rate:** `sum(rate(http_requests_total[5m]))` — Measures total requests/sec across all routes and status codes over a 5-minute window.
 2. **HTTP Requests by Status Code:** `sum by (status_code) (http_requests_total)` — Aggregates cumulative request counts grouped by HTTP status code (`200`, `201`, `500`, etc.).
 3. **Namespace Container CPU:** `sum(rate(container_cpu_usage_seconds_total{namespace="bookstore", container!="", container!="POD"}[5m]))` — Measures total CPU cores consumed by application containers in the `bookstore` namespace.
+
+
+### 5. How to Reproduce the Monitoring Setup
+1. **Install Prometheus & Grafana (`kube-prometheus-stack` via Helm):**
+   ```bash
+   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+   helm repo update
+   helm install monitoring prometheus-community/kube-prometheus-stack \
+     --namespace monitoring --create-namespace \
+     --set prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false \
+     --set prometheus.service.type=NodePort \
+     --set prometheus.service.nodePort=30090 \
+     --set grafana.service.type=NodePort \
+     --set grafana.service.nodePort=30030 \
+     --set grafana.adminPassword=admin
+   ```
+2. **Apply the Backend `ServiceMonitor`:**
+   ```bash
+   kubectl apply -f prometheus/servicemonitor.yaml
+   ```
+3. **Provision the Grafana Dashboard:**
+   ```bash
+   kubectl create configmap online-bookstore-dashboard -n monitoring \
+     --from-file=online-bookstore-dashboard.json=prometheus/online-bookstore-dashboard.json \
+     --dry-run=client -o yaml | kubectl apply -f -
+   kubectl label configmap online-bookstore-dashboard -n monitoring grafana_dashboard=1 --overwrite
+   ```
+4. **Verify Pods, Target & Alerting:**
+   ```bash
+   kubectl get pods,svc,pvc -n bookstore
+   kubectl get pods,svc -n monitoring
+   curl -i http://localhost:30080/api/books
+   curl -i -X POST http://localhost:30080/api/orders -H "Content-Type: application/json" -d '{"bookIds":[1]}'
+   ```
+   - Open `http://localhost:30090/targets` to confirm `bookstore-backend-monitor` is `UP`.
+   - Open `http://localhost:30030` (`admin`/`admin`) → **Dashboards** → **Online Bookstore Monitoring**.
+   - Import or review `prometheus/alert-rule.json` under **Alerting → Alert rules**, and trigger controlled `500` errors with:
+     ```bash
+     for i in $(seq 1 12); do
+       curl -s -o /dev/null -X POST http://localhost:30080/api/books \
+         -H "Content-Type: application/json" \
+         -d '{"title":"Test","author":"Test","price":"invalid"}'
+       sleep 15
+     done
+     ```
